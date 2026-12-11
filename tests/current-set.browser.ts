@@ -50,6 +50,8 @@ test('current-set mobile navigation, progression, drafts, corrections and offlin
     }
   })
   const beeps = () => page.evaluate(() => (window as typeof window & { restBeeps: number }).restBeeps)
+  // The alert waits until the audio clock is seen moving; under the fake clock its checks run only as time is advanced.
+  const settleAlert = async () => { for (let i = 0; i < 40 && !await beeps(); i++) { await page.clock.runFor(60); await new Promise(r => setTimeout(r, 25)) } }
   await page.clock.install()
   // Every new rest period, not only the first, must take focus and end up entirely inside the viewport.
   const restRevealed = async () => {
@@ -190,6 +192,7 @@ test('current-set mobile navigation, progression, drafts, corrections and offlin
     await page.clock.fastForward(91000)
     await page.getByRole('region', { name: 'Rest timer' }).waitFor({ state: 'hidden' })
     assert.equal(await restDeadline(), undefined, 'Expiry must clear the retained rest timer')
+    await settleAlert()
     assert.equal(await beeps(), 1, 'Completion must play the rest alert')
     const [minutes, seconds] = (await page.locator('.workout-clock strong').innerText()).split(':').map(Number)
     assert.ok(minutes * 60 + seconds >= 101, 'Workout clock must count from the session start')

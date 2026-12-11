@@ -29,17 +29,32 @@ export function Recorder({ profile, id }: { profile: Profile; id: string }) {
   const beep = () => {
     if (!soundEnabled) return
     const context = audio.current
-    if (!context || context.state !== 'running') { setSoundReady(false); return }
-    try {
-      const oscillator = context.createOscillator(), gain = context.createGain(), now = context.currentTime
-      oscillator.frequency.value = 880
-      gain.gain.setValueAtTime(0, now)
-      gain.gain.linearRampToValueAtTime(0.15, now + 0.02)
-      gain.gain.linearRampToValueAtTime(0, now + 0.45)
-      oscillator.connect(gain); gain.connect(context.destination)
-      oscillator.onended = () => { oscillator.disconnect(); gain.disconnect() }
-      oscillator.start(now); oscillator.stop(now + 0.45)
-    } catch { setSoundReady(false) }
+    if (!context || context.state === 'closed') { setSoundReady(false); return }
+    const play = () => {
+      try {
+        const oscillator = context.createOscillator(), gain = context.createGain(), now = context.currentTime
+        oscillator.frequency.value = 880
+        gain.gain.setValueAtTime(0, now)
+        gain.gain.linearRampToValueAtTime(0.15, now + 0.02)
+        gain.gain.linearRampToValueAtTime(0, now + 0.45)
+        oscillator.connect(gain); gain.connect(context.destination)
+        oscillator.onended = () => { oscillator.disconnect(); gain.disconnect() }
+        oscillator.start(now); oscillator.stop(now + 0.45)
+      } catch { setSoundReady(false) }
+    }
+    // After the screen locks or the app is backgrounded, mobile browsers (iOS especially) can leave the context
+    // reporting "running" while its clock is frozen. A beep scheduled into it does not sound now; it sounds on the
+    // next tap that unfreezes audio, such as confirming the following set. Play only once the clock is seen moving,
+    // and drop the alert if that does not happen promptly, rather than letting it fire minutes late.
+    const due = Date.now(), started = context.currentTime
+    const check = () => {
+      if (audio.current !== context) return
+      if (context.state === 'running' && context.currentTime > started) return play()
+      if (Date.now() - due > 1500) { setSoundReady(context.state === 'running'); return }
+      window.setTimeout(check, 50)
+    }
+    void context.resume().catch(() => {})
+    window.setTimeout(check, 50)
   }
   useEffect(() => {
     setSoundReady(false)
@@ -205,6 +220,19 @@ function RestTimer({ until, onSkip, onComplete, sound, onSound }: { until: numbe
     if (!smooth) return
     const settle = window.setTimeout(() => revealFully(element, false), 700)
     return () => window.clearTimeout(settle)
+  }, [until])
+  // Keep the screen on while resting. A phone that auto-locks mid-rest suspends the page and its audio, so the
+  // alert cannot sound at expiry. The lock is dropped whenever the page is hidden, so take it again on return.
+  useEffect(() => {
+    if (!('wakeLock' in navigator) || Date.now() >= until) return
+    let lock: WakeLockSentinel | undefined, done = false
+    const acquire = async () => {
+      if (done || document.visibilityState !== 'visible' || (lock && !lock.released)) return
+      try { const sentinel = await navigator.wakeLock.request('screen'); if (done) void sentinel.release().catch(() => {}); else lock = sentinel } catch { /* Denied (e.g. low battery): the timer still works while the screen stays on. */ }
+    }
+    void acquire()
+    document.addEventListener('visibilitychange', acquire)
+    return () => { done = true; document.removeEventListener('visibilitychange', acquire); void lock?.release().catch(() => {}) }
   }, [until])
   // Expiry or skipping removes the timer; hand focus to the current set rather than dropping it to the document. Runs before the region leaves the DOM.
   useLayoutEffect(() => () => {
