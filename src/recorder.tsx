@@ -19,6 +19,10 @@ export function Recorder({ profile, id }: { profile: Profile; id: string }) {
   const [soundEnabled, setSoundEnabled] = useState(true), [soundReady, setSoundReady] = useState(false)
   const enableSound = () => {
     try {
+      // The beep is an overlay on whatever the user is listening to. Without this, iOS Safari gives the page a
+      // playback session that pauses other apps' audio (e.g. Spotify) whenever the context runs or resumes.
+      const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession
+      if (session && session.type !== 'ambient') session.type = 'ambient'
       const context = audio.current ??= new AudioContext()
       const update = () => { if (audio.current === context) setSoundReady(context.state === 'running') }
       context.onstatechange = update
