@@ -20,6 +20,10 @@
 .rest-timer .rest-sound{position:absolute;top:8px;right:8px;width:44px;min-width:44px;min-height:44px;padding:0;margin:0;border:0;background:transparent;color:inherit}
 .rest-timer .rest-sound:hover{background:#11151212}
 .rest-timer .rest-sound:focus-visible{outline-color:currentColor}
+.rest-timer .rest-notify{position:absolute;top:8px;left:8px;width:44px;min-width:44px;min-height:44px;padding:0;margin:0;border:0;background:transparent;color:inherit}
+.rest-timer .rest-notify:hover{background:#11151212}
+.rest-timer .rest-notify:focus-visible{outline-color:currentColor}
+.rest-timer .rest-note{max-width:32ch;font-size:.8rem}
 .badge.set-kind{color:#efe3bd;border-color:#6d592e}
 
 /* Active session: the set owns the screen; navigation lives in the session header. */body:has(.focused-recorder) .topbar{display:none}.session-main:has(.focused-recorder){padding:12px 12px 64px}.focused-recorder .current-set{padding:20px 18px;margin-top:16px}.exercise-switch{position:relative}.exercise-switch h1{display:flex;align-items:baseline;gap:8px;padding-right:4px}.switch-chevron{font-size:1.4rem;color:var(--muted);flex:none;transform:translateY(-.2em)}.exercise-switch select{position:absolute;inset:0;opacity:0;margin:0;min-height:0;height:100%;cursor:pointer}.exercise-switch:has(select:focus-visible) h1{outline:3px solid var(--lime);outline-offset:3px;border-radius:4px}.focused-exercise{margin:0}.focused-exercise .focus-targets{margin:12px 0 16px;padding:14px 0}

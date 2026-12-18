@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Volume2, VolumeX } from 'lucide-react'
+import { Bell, BellOff, Volume2, VolumeX } from 'lucide-react'
 import { counts, durationLabel, executionOrder, loadLabel, loadLabels, platesLabel, repsLabel, measurementsSchema, setKindLabel, setKindLabels, type SetKind, targetFor, type Measurements, type Operation, type RecordedExercise, type RecordedSet, type Session } from './lib/domain'
 import { apiGet, apiPost, ApiError } from './lib/api-client'
 import { cacheSession, editLocal, readLocal, sessionKey, syncSession, watchLocal, type Profile } from './lib/local'
 import { enqueue, projected, reapply, type Draft, type LocalSession } from './lib/outbox'
 import { holdReload } from './lib/app-update'
+import { cancelRestPush, enableRestPush, restPushSupported, restPushWanted, scheduleRestPush, setRestPushWanted } from './lib/rest-push'
 
 type CatalogItem = { id: string; name: string }
 export function Recorder({ profile, id }: { profile: Profile; id: string }) {
@@ -167,7 +168,7 @@ export function Recorder({ profile, id }: { profile: Profile; id: string }) {
     {active && next && record.rest && !record.conflict && !record.blocked && order.some(s => s.id === record.rest!.setId && s.status === 'COMPLETED') && <RestTimer until={record.rest.until} onComplete={alert => { if (alert) beep(); void dismissRest(record.rest!.until) }} sound={soundEnabled && soundReady} onSound={() => {
       if (soundEnabled && soundReady) setSoundEnabled(false)
       else { setSoundEnabled(true); enableSound() }
-    }} onSkip={() => dismissRest(record.rest!.until)} />}
+    }} onSkip={() => dismissRest(record.rest!.until)} userId={profile.id} pushKey={profile.pushKey} upNext={current && currentExercise ? `Up next: ${currentExercise.nameAtRecording} · set ${current.setNumber}${current.side !== 'BOTH' ? ` ${current.side.toLowerCase()}` : ''}` : 'Ready for your next set'} />}
     {active && current && currentExercise && <section className="current-set" aria-label="Current set" tabIndex={-1}>
       {current.status !== 'PENDING' && <p className="eyebrow">REVIEW SET</p>}
       <ExerciseCard key={currentExercise.id} exercise={currentExercise} session={session} readonly={readonly} drafts={record.drafts} onDraft={draft} onMutate={mutate} onSubstitute={() => setSelection({ mode: 'substitute', exercise: currentExercise })} focusSet={current} switcher={<select aria-label="Choose exercise" value={currentExercise.id} onChange={event => { const e = session.exercises.find(e => e.id === event.target.value)!; openSet((e.sets.find(s => s.status === 'PENDING') ?? e.sets[0]).id) }}>{session.exercises.filter(e => e.sets.length).map(e => <option key={e.id} value={e.id}>{e.nameAtRecording}</option>)}</select>} />
@@ -205,8 +206,24 @@ function revealFully(element: HTMLElement, smooth: boolean, margin = 12) {
   const delta = box.top < top || box.height > bottom - top ? box.top - top : box.bottom > bottom ? box.bottom - bottom : 0
   if (Math.abs(delta) >= 1) window.scrollBy({ top: delta, behavior: smooth ? 'smooth' : 'auto' })
 }
-function RestTimer({ until, onSkip, onComplete, sound, onSound }: { until: number; onSkip: () => Promise<void>; onComplete: (alert: boolean) => void; sound: boolean; onSound: () => void }) {
+function RestTimer({ until, onSkip, onComplete, sound, onSound, userId, pushKey, upNext }: { until: number; onSkip: () => Promise<void>; onComplete: (alert: boolean) => void; sound: boolean; onSound: () => void; userId: string; pushKey?: string | null; upNext: string }) {
   const [now, setNow] = useState(Date.now)
+  const pushable = restPushSupported(pushKey)
+  const [notify, setNotify] = useState(() => pushable && restPushWanted(userId)), [notifyNote, setNotifyNote] = useState('')
+  // The page cannot sound while another app is in front, so the server sends a notification when this rest ends.
+  // Leaving the rest early (skip, a new set, finish) cancels it; the in-page beep still covers the app being on screen.
+  useEffect(() => {
+    if (!notify || !pushable || until <= Date.now()) return
+    void scheduleRestPush(pushKey, until, upNext).catch(() => setNotifyNote('Could not schedule the rest notification. The in-app beep still works.'))
+    return () => { if (Date.now() < until) void cancelRestPush(until).catch(() => {}) }
+  }, [until, notify])
+  const toggleNotify = async () => {
+    if (!pushable) return
+    if (notify) { setRestPushWanted(userId, false); setNotify(false); setNotifyNote(''); return }
+    const result = await enableRestPush(userId, pushKey)
+    if (result === 'granted') { setNotify(true); setNotifyNote('') }
+    else setNotifyNote(result === 'denied' ? 'Notifications are blocked. Allow them for GAINS in your phone’s Settings › Notifications.' : 'Could not turn on rest notifications.')
+  }
   const notified = useRef<number | null>(null), openedAt = useRef(Date.now()), complete = useRef(onComplete), region = useRef<HTMLElement>(null)
   complete.current = onComplete
   // A new rest period takes focus and scrolls fully into view, so the countdown is never left above the fold after confirming a set.
@@ -254,7 +271,9 @@ function RestTimer({ until, onSkip, onComplete, sound, onSound }: { until: numbe
   const seconds = Math.max(0, Math.ceil((until - now) / 1000))
   return <section ref={region} tabIndex={-1} className={`rest-timer${seconds > 0 ? ' resting' : ''}`} aria-label="Rest timer">
     <button className="rest-sound" aria-label="Rest alert sound" aria-pressed={sound} title={sound ? 'Mute rest alert' : 'Enable rest alert sound'} onClick={onSound}>{sound ? <Volume2 size={20} aria-hidden="true" /> : <VolumeX size={20} aria-hidden="true" />}</button>
+    {pushable && <button className="rest-notify" aria-label="Notify when rest ends" aria-pressed={notify} title={notify ? 'Stop rest notifications' : 'Notify me when rest ends, even in another app'} onClick={toggleNotify}>{notify ? <Bell size={20} aria-hidden="true" /> : <BellOff size={20} aria-hidden="true" />}</button>}
     {seconds > 0 ? <><h2>Resting</h2><strong role="timer" aria-live="off" aria-label={`${seconds} seconds remaining`}>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</strong><p className="rest-caption">Rest time remaining<span>minutes : seconds</span></p></> : <p role="status">Rest complete · ready for your next set</p>}
+    {notifyNote && <p className="rest-note" role="status">{notifyNote}</p>}
     <button className="secondary full" onClick={onSkip}>{seconds > 0 ? 'Skip rest' : 'Dismiss'}</button>
   </section>
 }

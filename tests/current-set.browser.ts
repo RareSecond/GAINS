@@ -25,6 +25,7 @@ test('current-set mobile navigation, progression, drafts, corrections and offlin
   await server.listen()
   const browser = await chromium.launch(), context = await browser.newContext({ viewport: { width: 390, height: 844 } }), page = await context.newPage()
   t.after(async () => { await browser.close(); await server.close() })
+  const alerts: { mode: string; restId: number; delayMs?: number; body?: string }[] = []
   let pendingSave: Promise<void> | undefined, releaseSave: (() => void) | undefined, failNextSave = false
   const errors: string[] = []; page.on('pageerror', e => errors.push(e.message))
   await context.route('**/api/data*', async route => {
@@ -32,11 +33,12 @@ test('current-set mobile navigation, progression, drafts, corrections and offlin
     let data: unknown
     if (request.method() === 'POST') {
       if (failNextSave) { failNextSave = false; await route.fulfill({ status: 503, json: { code: 'RETRYABLE', message: 'Could not save your changes. They are retained on this device.' } }); return }
+      if (request.postDataJSON().action === 'restAlert') { alerts.push(request.postDataJSON().alert); await route.fulfill({ json: { scheduled: true } }); return }
       await pendingSave
       const body = request.postDataJSON(), op = body.mutation.operation
       session = applyOperation(session, op, catalog.find(e => e.id === op.exerciseId))
       data = { id, revision: session.revision, session }
-    } else data = action === 'profile' ? { id: 'test-athlete', name: 'Test Athlete', email: 'athlete@test.invalid', resource: '/mcp' } : action === 'exercises' ? { exercises: catalog } : session
+    } else data = action === 'profile' ? { id: 'test-athlete', name: 'Test Athlete', email: 'athlete@test.invalid', resource: '/mcp', pushKey: 'BAAAAA' } : action === 'exercises' ? { exercises: catalog } : session
     await route.fulfill({ json: data })
   })
   await page.addInitScript(() => {
@@ -49,6 +51,15 @@ test('current-set mobile navigation, progression, drafts, corrections and offlin
       return oscillator
     }
   })
+  // Stand-ins for the installed app's notification permission and push subscription. Plain source text, so the test transpiler's helpers stay out of the page.
+  await page.addInitScript({ content: `
+    let permission = 'default', subscribed = null
+    Object.defineProperty(Notification, 'permission', { get: () => permission })
+    Notification.requestPermission = async () => (permission = 'granted')
+    const pushManager = { getSubscription: async () => subscribed, subscribe: async () => (subscribed = { options: { applicationServerKey: new Uint8Array([4, 0, 0, 0]).buffer }, toJSON: () => ({ endpoint: 'https://web.push.apple.com/test', keys: { p256dh: 'p', auth: 'a' } }) }) }
+    Object.defineProperty(ServiceWorkerContainer.prototype, 'ready', { get: () => Promise.resolve({ pushManager }) })
+  ` })
+  const waitFor = async (ready: () => boolean) => { for (let i = 0; i < 100 && !ready(); i++) await new Promise(r => setTimeout(r, 20)); assert.ok(ready()) }
   const beeps = () => page.evaluate(() => (window as typeof window & { restBeeps: number }).restBeeps)
   // The alert waits until the audio clock is seen moving; under the fake clock its checks run only as time is advanced.
   const settleAlert = async () => { for (let i = 0; i < 40 && !await beeps(); i++) { await page.clock.runFor(60); await new Promise(r => setTimeout(r, 25)) } }
@@ -218,23 +229,34 @@ test('current-set mobile navigation, progression, drafts, corrections and offlin
     await context.setOffline(false); await saved()
     assert.equal(session.exercises[5].sets[0].actualReps, 5)
     assert.equal(await restDeadline(), offlineDeadline, 'Reconnecting must not restart rest')
+    // Rest notifications: turning them on schedules this rest's push; skipping the rest cancels it.
+    await page.getByRole('button', { name: 'Notify when rest ends' }).click()
+    await page.waitForFunction(() => document.querySelector('.rest-notify')?.getAttribute('aria-pressed') === 'true')
+    await waitFor(() => alerts.length === 1)
+    assert.equal(alerts[0].mode, 'schedule'); assert.equal(alerts[0].restId, offlineDeadline)
+    assert.match(alerts[0].body!, /^Up next: /)
     await page.getByRole('region', { name: 'Rest timer' }).focus()
-    await page.keyboard.press('Tab'); await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Tab')
     await page.keyboard.press('Enter')
     await page.getByRole('timer').waitFor({ state: 'hidden' })
     assert.ok(await page.evaluate(() => document.activeElement?.matches('.current-set')), 'Leaving rest must hand focus to the current set')
     await page.clock.fastForward(61000)
     assert.equal(await beeps(), 1, 'Skipping rest must cancel its alert')
+    await waitFor(() => alerts.length === 2)
+    assert.deepEqual(alerts[1], { mode: 'cancel', restId: offlineDeadline }, 'Skipping rest must cancel its notification')
     await select(5, 1)
     await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
     await confirm.click(); await saved()
     await restRevealed()
+    await waitFor(() => alerts.length === 3)
+    assert.equal(alerts[2].mode, 'schedule', 'Rest notifications stay on for the next rest')
     await page.getByRole('button', { name: 'Rest alert sound' }).click()
     assert.equal(await page.getByRole('button', { name: 'Rest alert sound' }).getAttribute('aria-pressed'), 'false')
     await page.clock.fastForward(61000)
     await page.getByRole('region', { name: 'Rest timer' }).waitFor({ state: 'hidden' })
     assert.equal(await restDeadline(), undefined, 'Expiry must clear the retained rest timer')
     assert.equal(await beeps(), 1, 'Muted rest must finish without audio')
+    assert.equal(alerts.length, 3, 'A rest that ran out must not cancel its notification')
     await page.reload(); await saved(false)
     await page.getByText('Workout overview', { exact: false }).first().click()
     const overview = page.locator('.workout-overview')

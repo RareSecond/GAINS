@@ -1,7 +1,7 @@
 import { apiGet, apiPost, ApiError } from './api-client'
 import { acknowledge, type LocalSession } from './outbox'
 import type { Session } from './domain'
-export type Profile = { id: string; name: string; email: string; resource: string }
+export type Profile = { id: string; name: string; email: string; resource: string; pushKey?: string | null }
 const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('gains-local') : null
 let connection: Promise<IDBDatabase> | undefined
 function openDB() {

@@ -7,6 +7,7 @@ import { scopes } from './auth-config'
 import { cancelSession, disconnect, ensureExercise, exerciseHistory, getContext, getSession, getWorkout, listExercises, mutateSession, startSession } from './store'
 import { DomainError, name, queuedMutationSchema, uuid } from '../lib/domain'
 import { errorResponse, json, rateLimit, readBody, sameOrigin } from './http'
+import { pushKey, restAlert, restAlertSchema } from './rest-alerts'
 const pageSchema = z.object({ limit: z.coerce.number().int().min(1).max(50).default(10), cursor: uuid.optional() })
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('start'), workoutId: uuid, operationId: uuid }),
@@ -14,6 +15,7 @@ const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('mutate'), sessionId: uuid, mutation: queuedMutationSchema }),
   z.strictObject({ action: z.literal('ensureExercise'), name, operationId: uuid }),
   z.strictObject({ action: z.literal('disconnect') }),
+  z.strictObject({ action: z.literal('restAlert'), alert: restAlertSchema }),
 ])
 export async function api(request: Request) {
   try {
@@ -23,7 +25,7 @@ export async function api(request: Request) {
     if (request.method === 'GET') {
       const params = new URL(request.url).searchParams
       switch (params.get('action')) {
-        case 'profile': return json({ id: userId, name: identity.user.name, email: identity.user.email, resource: config.resource })
+        case 'profile': return json({ id: userId, name: identity.user.name, email: identity.user.email, resource: config.resource, pushKey })
         case 'context': { const p = pageSchema.parse(Object.fromEntries(params)); return json(await getContext(userId, p.limit, p.cursor)) }
         case 'workout': return json(await getWorkout(userId, uuid.parse(params.get('id'))))
         case 'session': return json(await getSession(userId, uuid.parse(params.get('id'))))
@@ -52,6 +54,7 @@ export async function api(request: Request) {
       case 'mutate': { const outcome = await mutateSession(userId, body.sessionId, body.mutation); return json({ ...outcome, session: await getSession(userId, body.sessionId) }) }
       case 'ensureExercise': return json(await ensureExercise(userId, body.name, body.operationId))
       case 'disconnect': return json(await disconnect(userId))
+      case 'restAlert': return json(restAlert(userId, body.alert))
     }
   } catch (e) { return errorResponse(e, `${request.method} /api/data`) }
 }
